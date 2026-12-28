@@ -1,0 +1,10 @@
+{
+  "mode": "client",
+  "listen_ip": "127.0.0.1",
+  "listen_port": 10800,
+  "remote_ip": "127.0.0.1",
+  "remote_port": 4433,
+  "key": "replace-with-your-own-shared-key",
+  "profile": "global",
+  "threads": 4
+}

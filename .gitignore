@@ -1,0 +1,18 @@
+/build*/
+/third_party/
+/ru_ips.json
+/config*.json
+!/config.example.json
+/.vs/
+/.env*
+*.exe
+*.dll
+*.pdb
+*.pem
+*.key
+*.pfx
+
+# Local deployment, credentials, and development material
+/PLAN.md
+/*.py
+/ts_client.cpp_*
