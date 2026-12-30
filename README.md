@@ -20,6 +20,19 @@ ctest --test-dir build -C Release --output-on-failure
 
 При сборке через генератор Visual Studio список параметров покажет `build/Release/tsp.exe --help`. [Пример JSON](config.example.json) настраивает клиент для сервера на том же компьютере. Необязательный файл диапазонов IPv4 можно указать через `--ru-ips`; тесты используют синтетические данные.
 
+## TUN на Windows x64
+
+TUN запускается отдельным PowerShell-скриптом. Он направляет TCP/UDP с IPv4 в локальный SOCKS5 и сохраняет прямой маршрут к серверу TSP. На сервере отдельный TUN-компонент не нужен. Используйте JSON клиента с **числовым IPv4** сервера в `remote_ip` и своим ключом; настройка `tunnel-all` действует только на запущенный скриптом процесс.
+
+```powershell
+.\windows\Install-TunDependencies.ps1
+.\windows\Start-TspTun.ps1 -Config .\config.json -Check
+# В PowerShell от администратора:
+.\windows\Start-TspTun.ps1 -Config .\config.json
+```
+
+Зависимости загружаются из релизов tun2socks 2.6.0 и Wintun 0.14.1 с проверкой SHA-256. Скрипт работает до `Ctrl+C`. DNS по умолчанию — `1.1.1.1`, его можно поменять через `-DnsServer`. Настройки других адаптеров не изменяются. IPv6 и более специфичные локальные маршруты остаются вне TUN; режим не является kill switch и не заявляет защиту от утечек DNS. При смене маршрута до сервера скрипт останавливается: запустите его заново после восстановления сети.
+
 ## Лицензия
 
 GNU Affero General Public License v3.0: [LICENSE](LICENSE). У Boost и OpenSSL собственные лицензии.

@@ -1,0 +1,268 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Config,
+    [string]$TspPath = (Join-Path $PSScriptRoot '..\build\Release\tsp.exe'),
+    [string]$TunPath = (Join-Path $PSScriptRoot '..\third_party\windows-tun\tun2socks.exe'),
+    [string]$DnsServer = '1.1.1.1',
+    [switch]$Check
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Read-IPv4([string]$Value, [string]$Name) {
+    $address = $null
+    if (-not [ipaddress]::TryParse($Value, [ref]$address) -or $address.AddressFamily -ne 'InterNetwork' -or
+        $address.ToString() -ne $Value -or $address.GetAddressBytes()[0] -eq 0 -or
+        $address.GetAddressBytes()[0] -ge 224 -or [ipaddress]::IsLoopback($address)) {
+        throw "$Name must be a non-loopback IPv4 address in dotted decimal notation."
+    }
+    return $address.ToString()
+}
+
+function Read-Port($Value, [int]$Default, [string]$Name) {
+    if ($null -eq $Value) { return $Default }
+    $port = 0
+    if ([string]$Value -notmatch '^[0-9]+$' -or -not [int]::TryParse([string]$Value, [ref]$port) -or
+        $port -lt 1 -or $port -gt 65535) {
+        throw "$Name must be a port between 1 and 65535."
+    }
+    return $port
+}
+
+function Find-BestRoute([string]$Address) {
+    $route = Find-NetRoute -RemoteIPAddress $Address | Where-Object DestinationPrefix | Select-Object -First 1
+    if (-not $route) { throw "No IPv4 route to $Address." }
+    return $route
+}
+
+function Wait-ForChild([Diagnostics.Process]$Child, [string]$Name, [scriptblock]$Ready) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Child.HasExited) { throw "$Name exited during startup (code $($Child.ExitCode))." }
+        $result = & $Ready
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 200
+    } while ($deadline.Elapsed.TotalSeconds -lt 15)
+    throw "Timed out waiting for $Name to start."
+}
+
+$configFile = (Resolve-Path -LiteralPath $Config).ProviderPath
+$tspExe = (Resolve-Path -LiteralPath $TspPath).ProviderPath
+$tunExe = (Resolve-Path -LiteralPath $TunPath).ProviderPath
+$tunDirectory = Split-Path -Parent $tunExe
+if (-not (Test-Path -LiteralPath (Join-Path $tunDirectory 'wintun.dll') -PathType Leaf)) {
+    throw 'wintun.dll must be next to tun2socks.exe. Run Install-TunDependencies.ps1 first.'
+}
+$settings = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+if ($settings -isnot [pscustomobject] -or ($null -ne $settings.mode -and $settings.mode -cne 'client')) {
+    throw 'Use a TSP client JSON configuration.'
+}
+$serverIp = Read-IPv4 $settings.remote_ip 'remote_ip'
+$serverPort = Read-Port $settings.remote_port 4433 'remote_port'
+$socksPort = Read-Port $settings.listen_port 1080 'listen_port'
+$DnsServer = Read-IPv4 $DnsServer 'DnsServer'
+$adapterName = "TopSecret-$PID"
+$adapterIp = '198.18.0.1'
+$mtu = 1500
+if ($serverIp -eq $adapterIp -or $DnsServer -eq $adapterIp -or $serverIp -eq $DnsServer) {
+    throw 'The server, DNS resolver and TUN interface must have distinct addresses.'
+}
+
+# Pass the key only through the config file. Windows paths cannot contain a quote.
+$tspArgs = '-c "{0}" -m client -l 127.0.0.1:{1} -r {2}:{3} --routing-mode tunnel-all' -f `
+    $configFile, $socksPort, $serverIp, $serverPort
+$tunArgs = '-device tun://{0} -proxy socks5://127.0.0.1:{1} -mtu {2} -loglevel warn' -f `
+    $adapterName, $socksPort, $mtu
+
+if ($Check) {
+    & $tspExe --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "tsp --help failed (exit $LASTEXITCODE)." }
+    & $tunExe -version
+    if ($LASTEXITCODE -ne 0) { throw "tun2socks -version failed (exit $LASTEXITCODE)." }
+    Write-Host "IPv4 TUN preflight: server ${serverIp}:$serverPort, SOCKS5 127.0.0.1:$socksPort, DNS $DnsServer."
+    Write-Host 'Preflight only: no adapter, routes or DNS settings were changed.'
+    return
+}
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run Start-TspTun.ps1 from an elevated PowerShell. Use -Check without elevation.'
+}
+
+# The job closes both children even if the launcher is killed before finally.
+if (-not ('Tsp.Windows.ChildJob' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Tsp.Windows {
+    public sealed class ChildJob : IDisposable {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobLimits {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+            public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+            public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(SafeFileHandle job, int info, ref JobLimits limits, uint length);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+
+        private readonly SafeFileHandle job;
+
+        public ChildJob() {
+            job = CreateJobObject(IntPtr.Zero, null);
+            var limits = new JobLimits { LimitFlags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if (job.IsInvalid || !SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(JobLimits)))) {
+                var error = new Win32Exception();
+                job.Dispose();
+                throw error;
+            }
+        }
+
+        public void Add(Process child) {
+            if (!AssignProcessToJobObject(job, child.Handle)) throw new Win32Exception();
+        }
+
+        public void Dispose() { job.Dispose(); }
+    }
+}
+'@
+}
+
+$hostPrefix = "$serverIp/32"
+$hostRoute = $null
+$routes = @()
+$index = $null
+$dnsSet = $false
+$tunAddress = $null
+$tsp = $null
+$tun = $null
+$job = $null
+$sessionLock = New-Object Threading.Mutex($false, 'Global\TopSecretTspTun')
+$lockTaken = $false
+$lease = New-TimeSpan -Seconds 45
+$timer = [Diagnostics.Stopwatch]::StartNew()
+
+try {
+    try {
+        $lockTaken = $sessionLock.WaitOne(0)
+    } catch [Threading.AbandonedMutexException] {
+        $lockTaken = $true
+    }
+    if (-not $lockTaken) { throw 'A TopSecret TUN session is already running.' }
+    if (Get-NetAdapter -Name $adapterName -IncludeHidden -ErrorAction SilentlyContinue) {
+        throw "Interface $adapterName already exists. Choose a new PowerShell process."
+    }
+    if (Get-NetTCPConnection -LocalPort $socksPort -State Listen -ErrorAction SilentlyContinue) {
+        throw "TCP port $socksPort is already in use."
+    }
+    if (Get-NetRoute -InterfaceAlias 'TopSecret-*' -DestinationPrefix '0.0.0.0/1','128.0.0.0/1' `
+            -PolicyStore ActiveStore -ErrorAction SilentlyContinue) {
+        throw 'A previous TopSecret TUN session still has active routes. Wait for them to expire before restarting.'
+    }
+    if (Get-NetIPAddress -AddressFamily IPv4 -IPAddress $adapterIp -ErrorAction SilentlyContinue) {
+        throw "TUN address $adapterIp is already in use."
+    }
+
+    $job = New-Object Tsp.Windows.ChildJob
+    $uplink = Find-BestRoute $serverIp
+    if ($uplink.InterfaceAlias -like 'TopSecret-*') { throw 'A TSP TUN route is already selected for the server.' }
+    if ($uplink.DestinationPrefix -ne $hostPrefix) {
+        $hostRoute = New-NetRoute -DestinationPrefix $hostPrefix -InterfaceIndex $uplink.InterfaceIndex `
+            -NextHop $uplink.NextHop -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease
+    }
+
+    $tsp = Start-Process -FilePath $tspExe -ArgumentList $tspArgs -WorkingDirectory (Split-Path -Parent $configFile) `
+        -NoNewWindow -PassThru
+    $job.Add($tsp)
+    $null = Wait-ForChild $tsp 'TSP SOCKS5 listener' {
+        Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $socksPort -State Listen `
+            -OwningProcess $tsp.Id -ErrorAction SilentlyContinue
+    }
+
+    $tun = Start-Process -FilePath $tunExe -ArgumentList $tunArgs -WorkingDirectory $tunDirectory -NoNewWindow -PassThru
+    $job.Add($tun)
+    $adapter = Wait-ForChild $tun 'Wintun interface' {
+        Get-NetIPInterface -InterfaceAlias $adapterName -AddressFamily IPv4 -ErrorAction SilentlyContinue
+    }
+    $index = $adapter.InterfaceIndex
+    Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore ActiveStore `
+        -NlMtuBytes $mtu -AutomaticMetric Disabled -InterfaceMetric 5
+    $tunAddress = New-NetIPAddress -InterfaceIndex $index -IPAddress $adapterIp -PrefixLength 32 `
+        -PolicyStore ActiveStore
+    $null = Wait-ForChild $tun 'TUN IPv4 address' {
+        Get-NetIPAddress -InterfaceIndex $index -IPAddress $adapterIp -AddressState Preferred -ErrorAction SilentlyContinue
+    }
+    Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses $DnsServer
+    $dnsSet = $true
+
+    foreach ($prefix in '0.0.0.0/1', '128.0.0.0/1') {
+        $routes += New-NetRoute -DestinationPrefix $prefix -InterfaceIndex $index -NextHop 0.0.0.0 `
+            -RouteMetric 1 -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease
+    }
+    $serverRoute = Find-BestRoute $serverIp
+    if ($serverRoute.InterfaceIndex -ne $uplink.InterfaceIndex -or $serverRoute.NextHop -ne $uplink.NextHop -or
+        (Find-BestRoute $DnsServer).InterfaceIndex -ne $index) {
+        throw 'An existing network route conflicts with the TUN or the TSP server route.'
+    }
+
+    Write-Host "IPv4 TUN started ($adapterName). IPv6 remains outside TUN. Press Ctrl+C to stop."
+    while (-not $tsp.HasExited -and -not $tun.HasExited) {
+        if ($timer.Elapsed.TotalSeconds -ge 8) {
+            $originalRoute = Get-NetRoute -InterfaceIndex $uplink.InterfaceIndex -PolicyStore ActiveStore `
+                -DestinationPrefix $uplink.DestinationPrefix -NextHop $uplink.NextHop -ErrorAction SilentlyContinue
+            $uplinkInterface = Get-NetIPInterface -InterfaceIndex $uplink.InterfaceIndex -AddressFamily IPv4 `
+                -ConnectionState Connected -ErrorAction SilentlyContinue
+            $currentRoute = Find-BestRoute $serverIp
+            if (-not $originalRoute -or -not $uplinkInterface -or $currentRoute.InterfaceIndex -ne $uplink.InterfaceIndex -or
+                $currentRoute.NextHop -ne $uplink.NextHop) {
+                throw 'The route to the TSP server changed. Restart TUN after the network reconnects.'
+            }
+            if ($hostRoute) {
+                $hostRoute | Set-NetRoute -ValidLifetime $lease -PreferredLifetime $lease
+            }
+            $routes | Set-NetRoute -ValidLifetime $lease -PreferredLifetime $lease
+            $timer.Restart()
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    $child = if ($tsp.HasExited) { $tsp } else { $tun }
+    throw "$($child.ProcessName) stopped (exit code $($child.ExitCode))."
+} finally {
+    try {
+        foreach ($route in $routes) {
+            $route | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        if ($dnsSet) {
+            Set-DnsClientServerAddress -InterfaceIndex $index -ResetServerAddresses -ErrorAction SilentlyContinue
+        }
+        if ($tunAddress) { $tunAddress | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue }
+        if ($hostRoute) { $hostRoute | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue }
+    } finally {
+        try {
+            if ($job) { $job.Dispose() }
+            foreach ($child in @($tun, $tsp)) {
+                if ($child -and -not $child.HasExited -and -not $child.WaitForExit(1000)) {
+                    Stop-Process -InputObject $child -ErrorAction SilentlyContinue
+                }
+            }
+        } finally {
+            if ($lockTaken) { $sessionLock.ReleaseMutex() }
+            $sessionLock.Dispose()
+        }
+    }
+}

@@ -20,6 +20,19 @@ ctest --test-dir build -C Release --output-on-failure
 
 On Windows with a Visual Studio generator, run `build/Release/tsp.exe --help` for the CLI options. The [example JSON](config.example.json) is a client configuration for a server on the same machine. The optional IPv4 routing data can be supplied with `--ru-ips`; the tests use a small synthetic fixture.
 
+## TUN on Windows x64
+
+The PowerShell launcher routes IPv4 TCP/UDP through the local SOCKS5 proxy and preserves a direct route to the TSP server. No TUN component is required on the server. Use a client JSON configuration with the server's **numeric IPv4 address** in `remote_ip` and your own key. The launcher runs its TSP client in `tunnel-all` mode.
+
+```powershell
+.\windows\Install-TunDependencies.ps1
+.\windows\Start-TspTun.ps1 -Config .\config.json -Check
+# In an elevated PowerShell:
+.\windows\Start-TspTun.ps1 -Config .\config.json
+```
+
+The installer verifies the pinned tun2socks 2.6.0 and Wintun 0.14.1 archives with SHA-256. Press `Ctrl+C` to stop. The default DNS resolver is `1.1.1.1`; override it with `-DnsServer`. Other adapters are left unchanged. IPv6 and more specific local routes remain outside TUN; the launcher is not a kill switch and does not promise DNS leak protection. If the route to the server changes, restart TUN after the network reconnects.
+
 ## License
 
 GNU Affero General Public License v3.0: [LICENSE](LICENSE). Boost and OpenSSL are separate dependencies under their respective licenses.
