@@ -16,7 +16,6 @@ using boost::asio::ip::udp;
 namespace {
 
 constexpr size_t kMaxTcpFrameChunkBytes = 1000;
-constexpr size_t kMaxUdpFramePayloadBytes = 1215;
 constexpr size_t kBackpressureHighWaterFrames = 4096;
 
 #if BOOST_VERSION >= 107000
@@ -836,6 +835,7 @@ private:
         }
         state_ = State::UDP_ASSOCIATE;
         socks5_reply_sent_ = true;
+        local_udp_read_buf_.resize(kMaxUdpDatagramBytes);
 
         auto self = shared_from_this();
         enqueue_client_write(
@@ -941,8 +941,8 @@ private:
 
         if (!mux_ || !has_server_endpoint_) return;
         const size_t framed_size = 1 + dst_host.size() + 2 + udp_len;
-        if (framed_size > kMaxUdpFramePayloadBytes) {
-            TS_LOG_WARN("[ClientSession] Dropping oversized UDP datagram (" << framed_size << " > " << kMaxUdpFramePayloadBytes << ")");
+        if (framed_size > kMaxUdpDatagramBytes) {
+            TS_LOG_WARN("[ClientSession] Dropping oversized UDP datagram (" << framed_size << " bytes)");
             return;
         }
 
@@ -991,6 +991,7 @@ private:
                 direct_udp_socket_.bind(udp::endpoint(target_ep.protocol(), 0), ec);
             }
             if (ec) return;
+            direct_udp_read_buf_.resize(kMaxUdpDatagramBytes);
             start_direct_udp_read();
         }
 
@@ -1136,8 +1137,8 @@ private:
     std::array<uint8_t, 8192> direct_client_read_buf_{};
     std::array<uint8_t, 8192> direct_target_read_buf_{};
     std::array<uint8_t, 64> udp_ctrl_buf_{};
-    std::array<uint8_t, 4096> local_udp_read_buf_{};
-    std::array<uint8_t, 4096> direct_udp_read_buf_{};
+    std::vector<uint8_t> local_udp_read_buf_;
+    std::vector<uint8_t> direct_udp_read_buf_;
 
     std::mutex write_mutex_;
     std::queue<std::shared_ptr<WriteItem>> client_write_queue_;

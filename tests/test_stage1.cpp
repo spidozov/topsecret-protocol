@@ -676,6 +676,77 @@ bool socks5_connect_ipv4(uint16_t socks_port,
     }
 }
 
+void check_socks5_udp_datagrams(boost::asio::io_context& io, uint16_t socks_port) {
+    const auto loopback = boost::asio::ip::address_v4::loopback();
+    tcp::socket control(io);
+    control.connect(tcp::endpoint(loopback, socks_port));
+    const std::array<uint8_t, 3> greeting{5, 1, 0};
+    boost::asio::write(control, boost::asio::buffer(greeting));
+    std::array<uint8_t, 2> method{};
+    boost::asio::read(control, boost::asio::buffer(method));
+    if (method[0] != 5 || method[1] != 0) {
+        CHECK_MSG(false, "SOCKS5 no-auth greeting failed");
+        return;
+    }
+
+    const std::array<uint8_t, 10> associate{5, 3, 0, 1};
+    boost::asio::write(control, boost::asio::buffer(associate));
+    std::array<uint8_t, 10> reply{};
+    boost::asio::read(control, boost::asio::buffer(reply));
+    if (reply[0] != 5 || reply[1] != 0 || reply[3] != 1) {
+        CHECK_MSG(false, "SOCKS5 UDP ASSOCIATE failed");
+        return;
+    }
+
+    const udp::endpoint relay(loopback, read_be16(reply.data() + 8));
+    udp::socket application(io, udp::endpoint(loopback, 0));
+    udp::socket target(io, udp::endpoint(loopback, 0));
+    application.non_blocking(true);
+    target.non_blocking(true);
+    const uint16_t target_port = target.local_endpoint().port();
+    const std::array<uint8_t, 10> header{
+        0, 0, 0, 1, 127, 0, 0, 1,
+        static_cast<uint8_t>(target_port >> 8), static_cast<uint8_t>(target_port)
+    };
+
+    std::vector<uint8_t> received(65535);
+    auto receive = [&](udp::socket& socket, udp::endpoint& sender) {
+        size_t size = 0;
+        boost::system::error_code ec;
+        wait_until([&] {
+            size = socket.receive_from(boost::asio::buffer(received), sender, 0, ec);
+            return ec != boost::asio::error::would_block && ec != boost::asio::error::try_again;
+        }, 2500);
+        return !ec ? size : 0;
+    };
+
+    const std::array<std::pair<size_t, size_t>, 7> cases{{
+        {64, 64}, {1200, 1200}, {64, 8192}, {8192, 64}, {1232, 1232}, {60000, 60000}, {96, 96}
+    }};
+    for (const auto& sizes : cases) {
+        const auto request_data = make_pattern_bytes(sizes.first, 519);
+        const auto response_data = make_pattern_bytes(sizes.second, 312);
+        std::vector<uint8_t> request(header.begin(), header.end());
+        request.insert(request.end(), request_data.begin(), request_data.end());
+        application.send_to(boost::asio::buffer(request), relay);
+
+        udp::endpoint server_sender;
+        const size_t request_size = receive(target, server_sender);
+        const bool request_ok = request_size == request_data.size() &&
+            std::equal(request_data.begin(), request_data.end(), received.begin());
+        CHECK_MSG(request_ok, "UDP request lost or changed: " + std::to_string(sizes.first) + " bytes");
+        if (!request_ok) continue;
+
+        target.send_to(boost::asio::buffer(response_data), server_sender);
+        udp::endpoint relay_sender;
+        const size_t response_size = receive(application, relay_sender);
+        CHECK_MSG(response_size == header.size() + response_data.size() && relay_sender == relay &&
+                      std::equal(header.begin(), header.end(), received.begin()) &&
+                      std::equal(response_data.begin(), response_data.end(), received.begin() + header.size()),
+                  "UDP response lost or changed: " + std::to_string(sizes.second) + " bytes");
+    }
+}
+
 void run_test1_cli_profiles_and_wire() {
     std::cout << "[Test 1] CLI Config + All 11 Profiles + WebRTC Wire Format..." << std::endl;
 
@@ -1346,6 +1417,8 @@ void run_test4_socks5_router_and_ssrf() {
 
             sock.close(ec);
         }
+
+        check_socks5_udp_datagrams(runner.io, socks_port);
 
         // Negative CMD_CONNECT_OK check: connecting to a closed port must NOT return SOCKS5 0x00
         {

@@ -6,6 +6,8 @@
 
 **Status: alpha.** Intended for testing on networks you own or administer. The protocol has not been independently audited and is not production-ready. Replace the example key and restrict access to the server before starting it: this version listens on all IPv4 interfaces.
 
+The client and server can be upgraded separately: small UDP datagrams retain their existing wire format. Update both peers to carry large datagrams. See the [roadmap (Russian)](MASTER_PLAN.md).
+
 ## Build and test
 
 Requires CMake 3.16+, a C++17 compiler, Boost 1.75+ headers (including Boost.JSON), and OpenSSL 1.1.1+ development files. The first alpha was tested on Windows x64 with MSVC, Boost 1.86, and OpenSSL 3. If CMake cannot find your dependencies, set `BOOST_ROOT` and `OPENSSL_ROOT_DIR` to their installation paths.

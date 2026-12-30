@@ -16,7 +16,6 @@ using boost::asio::ip::udp;
 namespace {
 
 constexpr size_t kMaxTcpFrameChunkBytes = 1000;
-constexpr size_t kMaxUdpFramePayloadBytes = 1215;
 constexpr size_t kBackpressureHighWaterFrames = 4096;
 
 #if BOOST_VERSION >= 107000
@@ -340,7 +339,7 @@ private:
         explicit UdpChannel(boost::asio::io_context& io) : sock(io) {}
         udp::socket sock;
         udp::endpoint sender_ep;
-        std::array<uint8_t, 2048> recv_buf{};
+        std::vector<uint8_t> recv_buf;
         bool reading = false;
     };
 
@@ -647,6 +646,7 @@ private:
                 return;
             }
             if (!channel.reading) {
+                channel.recv_buf.resize(kMaxUdpDatagramBytes);
                 channel.reading = true;
                 start_udp_read(is_v4);
             }
@@ -684,7 +684,7 @@ private:
                     const std::string src_ip = ch.sender_ep.address().to_string();
                     const uint16_t src_port = ch.sender_ep.port();
                     const size_t framed_len = 1 + src_ip.size() + 2 + bytes_transferred;
-                    if (src_ip.size() <= 255 && framed_len <= kMaxUdpFramePayloadBytes) {
+                    if (src_ip.size() <= 255 && framed_len <= kMaxUdpDatagramBytes) {
                         std::vector<uint8_t> reply = pack_udp_reply_payload(
                             src_ip, src_port, ch.recv_buf.data(), bytes_transferred);
                         mux_->send_frame_reliably(stream_id_, CMD_UDP_DATA, std::move(reply), client_endpoint_);

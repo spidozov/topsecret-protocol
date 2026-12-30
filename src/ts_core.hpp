@@ -88,6 +88,10 @@ constexpr uint8_t CMD_ACK        = 4;
 constexpr uint8_t CMD_KEEPALIVE  = 5;
 constexpr uint8_t CMD_CONNECT_OK = 6;
 constexpr uint8_t CMD_UDP_DATA   = 7;
+constexpr uint8_t CMD_UDP_FRAGMENT = 8;
+
+// Upper bound for a UDP receive buffer and the tunnel's framed UDP payload.
+constexpr size_t kMaxUdpDatagramBytes = 65535;
 
 enum class MuxRole { AUTO, CLIENT, SERVER };
 
@@ -207,6 +211,11 @@ private:
         std::array<uint8_t, 32> static_shared{};
     };
 
+    struct UdpReassembly {
+        uint16_t total_size;
+        std::vector<uint8_t> payload;
+    };
+
     struct PeerSession {
         std::string key;
         boost::asio::ip::udp::endpoint endpoint;
@@ -235,6 +244,7 @@ private:
 
         std::unordered_map<uint32_t, std::unordered_map<uint32_t, InFlightFrame>> send_buffers;
         std::unordered_map<uint32_t, std::unordered_map<uint32_t, TSFrame>> recv_buffers;
+        std::unordered_map<uint32_t, UdpReassembly> udp_reassembly;
         std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::function<void(bool)>>> ack_callbacks;
         std::unordered_map<uint32_t, std::pair<uint32_t, int>> sack_dup_counts;
 
@@ -281,6 +291,7 @@ private:
     std::shared_ptr<TSCrypto> get_peer_crypto(const std::shared_ptr<PeerSession>& peer) const;
     void process_decrypted_packet(const uint8_t* data, size_t length, const boost::asio::ip::udp::endpoint& sender,
                                   std::vector<uint8_t> decrypted_payload = {});
+    static bool assemble_udp_frame(PeerSession& peer, TSFrame& frame);
 
     void start_stun_timer();
     void send_stun_request(const std::shared_ptr<PeerSession>& peer);

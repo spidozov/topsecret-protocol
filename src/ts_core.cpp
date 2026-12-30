@@ -20,6 +20,8 @@ namespace {
 constexpr size_t kMaxMtuBytes = 1280;
 constexpr size_t kMaxFramePayloadBytes = 1150;
 constexpr size_t kMaxNonDataPayloadBytes = 1215;
+constexpr size_t kUdpFragmentHeaderBytes = 4; // total length and byte offset, each uint16 (network order)
+constexpr size_t kUdpFragmentDataBytes = kMaxFramePayloadBytes - kUdpFragmentHeaderBytes;
 
 uint32_t compute_crc32(const uint8_t* data, size_t len) {
     uint32_t crc = 0xFFFFFFFFu;
@@ -36,6 +38,10 @@ uint32_t compute_crc32(const uint8_t* data, size_t len) {
 void write_be16(uint8_t* dst, uint16_t val) {
     dst[0] = static_cast<uint8_t>((val >> 8) & 0xFF);
     dst[1] = static_cast<uint8_t>(val & 0xFF);
+}
+
+uint16_t read_be16(const uint8_t* src) {
+    return (static_cast<uint16_t>(src[0]) << 8) | static_cast<uint16_t>(src[1]);
 }
 
 void write_be32(uint8_t* dst, uint32_t val) {
@@ -642,7 +648,7 @@ TSFrame TSFrame::unpack(const uint8_t* data, size_t size) {
                   (static_cast<uint32_t>(data[11]) << 8)  |
                   static_cast<uint32_t>(data[12]);
 
-    uint16_t len = (static_cast<uint16_t>(data[13]) << 8) | static_cast<uint16_t>(data[14]);
+    uint16_t len = read_be16(data + 13);
     if (size < static_cast<size_t>(15) + len) {
         throw std::invalid_argument("Frame payload truncated");
     }
@@ -1488,6 +1494,7 @@ void ReliableMux::handle_incoming_packet(const uint8_t* data, size_t length, con
                 peer->closed_streams.clear();
                 peer->send_buffers.clear();
                 peer->recv_buffers.clear();
+                peer->udp_reassembly.clear();
                 peer->sack_dup_counts.clear();
                 while (!peer->queued_packets.empty()) {
                     peer->queued_packets.pop();
@@ -2168,13 +2175,17 @@ void ReliableMux::process_decrypted_packet(const uint8_t* data, size_t length, c
 
                 if (frame.seq == expected) {
                     peer->expected_seqs[stream_id] = expected + 1u;
-                    frames_to_deliver.push_back(std::move(frame));
+                    if (assemble_udp_frame(*peer, frame)) {
+                        frames_to_deliver.push_back(std::move(frame));
+                    }
 
                     uint32_t cur_expected = peer->expected_seqs[stream_id];
                     while (true) {
                         auto it = buf.find(cur_expected);
                         if (it == buf.end()) break;
-                        frames_to_deliver.push_back(std::move(it->second));
+                        if (assemble_udp_frame(*peer, it->second)) {
+                            frames_to_deliver.push_back(std::move(it->second));
+                        }
                         buf.erase(it);
                         cur_expected++;
                         peer->expected_seqs[stream_id] = cur_expected;
@@ -2213,10 +2224,56 @@ void ReliableMux::process_decrypted_packet(const uint8_t* data, size_t length, c
     }
 }
 
+bool ReliableMux::assemble_udp_frame(PeerSession& peer, TSFrame& frame) {
+    auto& pending = peer.udp_reassembly;
+    if (frame.command != CMD_UDP_FRAGMENT) {
+        pending.erase(frame.stream_id);
+        return true;
+    }
+
+    if (frame.payload.size() <= kUdpFragmentHeaderBytes || frame.payload.size() > kMaxFramePayloadBytes) {
+        pending.erase(frame.stream_id);
+        return false;
+    }
+
+    const uint16_t total = read_be16(frame.payload.data());
+    const uint16_t offset = read_be16(frame.payload.data() + 2);
+    const size_t size = frame.payload.size() - kUdpFragmentHeaderBytes;
+    if (total <= kMaxNonDataPayloadBytes || offset >= total ||
+        size != std::min(kUdpFragmentDataBytes, static_cast<size_t>(total - offset))) {
+        pending.erase(frame.stream_id);
+        return false;
+    }
+
+    if (offset == 0) {
+        pending.insert_or_assign(frame.stream_id, UdpReassembly{total, {}});
+    }
+    const auto it = pending.find(frame.stream_id);
+    if (it == pending.end()) return false;
+
+    auto& datagram = it->second;
+    if (datagram.total_size != total || datagram.payload.size() != offset) {
+        pending.erase(it);
+        return false;
+    }
+
+    datagram.payload.insert(datagram.payload.end(), frame.payload.begin() + kUdpFragmentHeaderBytes,
+                            frame.payload.end());
+    if (datagram.payload.size() != total) return false;
+
+    frame.command = CMD_UDP_DATA;
+    frame.payload = std::move(datagram.payload);
+    pending.erase(it);
+    return true;
+}
+
 void ReliableMux::send_frame_reliably(uint32_t stream_id, uint8_t command, std::vector<uint8_t> payload,
                                       const boost::asio::ip::udp::endpoint& dest_endpoint,
                                       std::function<void(bool success)> callback) {
-    auto peer = get_or_create_peer(dest_endpoint);
+    if (command == CMD_UDP_DATA && payload.size() > kMaxUdpDatagramBytes) {
+        if (callback) callback(false);
+        return;
+    }
 
     std::vector<std::vector<uint8_t>> chunks;
     if (command == CMD_DATA && payload.size() > kMaxFramePayloadBytes) {
@@ -2226,6 +2283,15 @@ void ReliableMux::send_frame_reliably(uint32_t stream_id, uint8_t command, std::
                 payload.begin() + static_cast<std::ptrdiff_t>(offset),
                 payload.begin() + static_cast<std::ptrdiff_t>(offset + len));
         }
+    } else if (command == CMD_UDP_DATA && payload.size() > kMaxNonDataPayloadBytes) {
+        command = CMD_UDP_FRAGMENT;
+        for (size_t offset = 0; offset < payload.size(); offset += kUdpFragmentDataBytes) {
+            const size_t len = std::min(kUdpFragmentDataBytes, payload.size() - offset);
+            auto& fragment = chunks.emplace_back(kUdpFragmentHeaderBytes + len);
+            write_be16(fragment.data(), static_cast<uint16_t>(payload.size()));
+            write_be16(fragment.data() + 2, static_cast<uint16_t>(offset));
+            std::memcpy(fragment.data() + kUdpFragmentHeaderBytes, payload.data() + offset, len);
+        }
     } else {
         if (payload.size() > kMaxNonDataPayloadBytes) {
             payload.resize(kMaxNonDataPayloadBytes);
@@ -2233,6 +2299,7 @@ void ReliableMux::send_frame_reliably(uint32_t stream_id, uint8_t command, std::
         chunks.push_back(std::move(payload));
     }
 
+    auto peer = get_or_create_peer(dest_endpoint);
     std::vector<std::vector<uint8_t>> packets_to_send;
     packets_to_send.reserve(chunks.size());
 
@@ -2501,6 +2568,7 @@ void ReliableMux::init_stream_in_peer(PeerSession& peer, uint32_t stream_id) {
     peer.expected_seqs[stream_id] = 0;
     peer.send_buffers[stream_id].clear();
     peer.recv_buffers[stream_id].clear();
+    peer.udp_reassembly.erase(stream_id);
     peer.ack_callbacks[stream_id].clear();
     peer.sack_dup_counts.erase(stream_id);
 }
@@ -2514,6 +2582,7 @@ void ReliableMux::close_stream_in_peer(PeerSession& peer, uint32_t stream_id) {
         peer.expected_seqs.erase(stream_id);
         peer.send_buffers.erase(stream_id);
         peer.recv_buffers.erase(stream_id);
+        peer.udp_reassembly.erase(stream_id);
         auto cb_it = peer.ack_callbacks.find(stream_id);
         if (cb_it != peer.ack_callbacks.end()) {
             dropped_cbs.swap(cb_it->second);
