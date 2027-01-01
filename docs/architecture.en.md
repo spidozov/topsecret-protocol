@@ -20,6 +20,18 @@ flowchart LR
 
 Code map: [client](../src/ts_client.cpp), [server](../src/ts_server.cpp), [transport](../src/ts_core.cpp), [routing](../src/smart_router.cpp), [configuration](../src/config.cpp).
 
+## What the client counts
+
+One client can carry several requests at once. One person can run several clients, and one modeled media session can contain several sources. These are different counts.
+
+| Question | Source | What to look for |
+|---|---|---|
+| How many clients does the server handle? | [`ts_server.cpp`](../src/ts_server.cpp) and `PeerSession` in [`ts_core.hpp`](../src/ts_core.hpp) | Per-peer state and counters |
+| Where does `Active SSRC participants` come from? | [`ClientEngine::start_stats_timer`](../src/ts_client.cpp) | The client periodically reads the current value from `ReliableMux` |
+| Why does it change? | [`ReliableMux::start_bandwidth_timer`](../src/ts_core.cpp) | The value depends on traffic volume over an interval, not on the number of users or the advertised speed of a connection |
+
+Profile names refer to the transport model. TS needs no Discord account, Telemost invitation or SberJazz meeting. It is a separate protocol, not a WebRTC client that can call someone on those services.
+
 ## Configuration and state
 
 | JSON field | Meaning |
@@ -52,4 +64,12 @@ ctest --test-dir build -C Release --output-on-failure
 | TUN fails to start | Run `-Check`; check Wintun beside tun2socks and administrator rights for normal startup |
 | TUN stops after network change | Restore the route to the server and restart the launcher |
 
-**Checked here:** CTest against the existing Windows Release build passed `cli`, `stage1`, and `stage3` (3/3, exit 0). This ran existing binaries; it does not establish a clean rebuild or correspondence to a specific commit. `cli` checks arguments and JSON errors; `stage1` contains local transport, multi-client, SOCKS5 and access-rule checks; `stage3` contains transport component checks. Inspect fresh CTest output for your own build. The [roadmap](../MASTER_PLAN.md) records historical results and outstanding checks separately. A full elevated TUN run with network changes and DNS/UDP verification is not confirmed here. TUN does not promise coverage of IPv6, ICMP or more specific routes; it is not a kill switch.
+### What the tests cover
+
+| Suite | Checks | Does not check |
+|---|---|---|
+| `cli` | Arguments, JSON parsing and errors | Remote server availability |
+| [`stage1`](../tests/test_stage1.cpp) | Multiple clients, SOCKS5, large datagrams, loss and reordering, access rules | Routes on a real TUN adapter |
+| [`stage3`](../tests/test_stage3.cpp) | Individual transport components | Network changes on a client machine |
+
+Windows TUN needs a separate elevated run. The [roadmap](../MASTER_PLAN.md) lists the TCP, DNS, QUIC, network change and route cleanup checks.

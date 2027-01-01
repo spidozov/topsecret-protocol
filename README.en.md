@@ -1,13 +1,33 @@
-# ClosedAI — TS / TopSecret Proxy
+<div align="center">
+
+<img src="assets/docs/ts-cover.png" alt="ClosedAI · TopSecret Protocol · TS" width="820">
+
+# TopSecret Protocol (TS)
 
 [Русский](README.md) | **English**
 
-<a href="docs/architecture.en.md"><img src="assets/docs/en-architecture.png" height="46" alt="Architecture"></a>
+<a href="#first-local-run"><img src="assets/docs/en-first-run.png" height="46" alt="First run"></a>
+<a href="docs/architecture.en.md"><img src="assets/docs/en-transport.png" height="46" alt="Inside TS"></a>
 <a href="docs/architecture.en.md#verification-and-diagnostics"><img src="assets/docs/en-diagnostics.png" height="46" alt="Diagnostics"></a>
 
-**TSP** is an experimental C++17 client/server proxy. An application connects to local SOCKS5; the client forwards requests to the server over UDP, and the server connects to the destination. On Windows, a separate TUN launcher can route IPv4 TCP/UDP into SOCKS5.
+</div>
 
-**Status: alpha.** Test only on networks you own or administer. There has been no independent audit; this is not production-ready. Replace the example key with your own shared key and restrict access to the server UDP port: the default CLI server bind is all IPv4 interfaces. See the [security policy](SECURITY.md).
+**TS** is the protocol. **TopSecret Proxy** (`tsp`) is its C++17 implementation. An application talks to the client, the server opens a connection to the destination, and TS carries multiple streams between the two over UDP. Applications can use SOCKS5 directly. On Windows, TUN can feed traffic into that same SOCKS5 listener.
+
+## What does a video call have to do with TS?
+
+TS models a media session. The source includes profiles named after Discord, Yandex Telemost and SberJazz. These are not service integrations: the client does not join a conference or transmit video. The transport uses its own formats and behavior alongside elements of RTP and WebRTC.
+
+The client reports `Active SSRC participants`. This is a count of active sources in the media model, not a count of people or connected clients. The value changes in steps with the volume of traffic sent and received. See [what the client counts](docs/architecture.en.md#what-the-client-counts).
+
+| Question | Read next |
+|---|---|
+| How does a request reach its destination? | [Follow one packet](docs/architecture.en.md#from-application-to-destination) |
+| What does TUN change? | [Windows system routing](#tun-on-windows-x64) |
+| How do I distinguish a bad config from a network problem? | [Diagnostics](docs/architecture.en.md#verification-and-diagnostics) |
+
+> [!NOTE]
+> Alpha. For a local test, bind the server to `127.0.0.1` as shown below. Without an explicit address it listens on all IPv4 interfaces. See the [roadmap](MASTER_PLAN.md) and [security policy](SECURITY.md) for test coverage and limitations.
 
 ## Build and test
 
@@ -34,6 +54,12 @@ Copy the [client example](config.example.json) to `config.json`, set your own ke
 
 Point your application at SOCKS5 `127.0.0.1:10800` if you kept the example port. For a remote server, set `remote_ip` to its address and allow only authorized clients to reach its UDP port. CLI flags override JSON fields. `--help` lists options; `--log-level debug` increases log detail. The default routing mode is `tunnel-all`; see [architecture](docs/architecture.en.md) for other modes.
 
+### Check the result
+
+With the client running, use a SOCKS5-capable application to open a page on your test server. Compare the response with a direct request. An open port `10800` only tells you that the client accepts connections. The `stage1` suite also checks UDP payloads and message boundaries at both ends.
+
+**Upgrading:** small UDP datagrams retain the old format. Update both peers for large datagrams. A successful short request after upgrading only the client does not establish compatibility for larger messages.
+
 ## TUN on Windows x64
 
 ```powershell
@@ -45,8 +71,14 @@ Point your application at SOCKS5 `127.0.0.1:10800` if you kept the example port.
 
 TUN requires a numeric non-loopback IPv4 server address in `remote_ip`; the `127.0.0.1` example is not suitable. The installer checks SHA-256 for tun2socks 2.6.0 and Wintun 0.14.1 archives. `-Check` does not change the network. Stop with `Ctrl+C`; DNS defaults to `1.1.1.1` and can be changed with `-DnsServer`. IPv6 and more specific routes remain outside TUN; this is not a kill switch or a DNS leak guarantee. If the route to the server changes, restart the launcher after the network recovers. A full elevated network run remains a separate check.
 
+### Why TUN does not require a second protocol
+
+TUN handles the local input side for applications that do not support SOCKS5. Wintun and tun2socks provide that path on Windows. The server needs no extra TUN component. Switching to VLESS changes the transport between peers; it does not create a network adapter or manage Windows routes by itself.
+
 ## Further reading
 
 - [Follow one packet: architecture, configuration and diagnostics](docs/architecture.en.md)
 - [Roadmap to beta](MASTER_PLAN.md)
 - [AGPL-3.0 license](LICENSE); Boost and OpenSSL have their own licenses.
+
+<div align="center"><strong>ClosedAI</strong> · <a href="https://t.me/closedai_news">Project news</a></div>
