@@ -196,6 +196,18 @@ tsp_configure_target(tsp)
 
 enable_testing()
 
+if(WIN32)
+    find_program(TSP_WINDOWS_POWERSHELL NAMES powershell.exe)
+    if(TSP_WINDOWS_POWERSHELL)
+        add_test(
+            NAME windows_tun
+            COMMAND "${TSP_WINDOWS_POWERSHELL}" -NoProfile -NonInteractive -File
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_tun.ps1"
+        )
+        set_tests_properties(windows_tun PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
 add_test(
     NAME cli
     COMMAND ${CMAKE_COMMAND}

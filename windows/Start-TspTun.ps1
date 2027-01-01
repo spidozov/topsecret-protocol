@@ -31,9 +31,25 @@ function Read-Port($Value, [int]$Default, [string]$Name) {
 }
 
 function Find-BestRoute([string]$Address) {
-    $route = Find-NetRoute -RemoteIPAddress $Address | Where-Object DestinationPrefix | Select-Object -First 1
+    $route = Find-NetRoute -RemoteIPAddress $Address -ErrorAction Stop |
+        Where-Object DestinationPrefix | Select-Object -First 1
     if (-not $route) { throw "No IPv4 route to $Address." }
     return $route
+}
+
+function Update-RouteLease($Route, [timespan]$Lifetime) {
+    $current = Get-NetRoute -InterfaceIndex $Route.InterfaceIndex -DestinationPrefix $Route.DestinationPrefix `
+        -NextHop $Route.NextHop -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+    if (-not $current) { throw "The session route $($Route.DestinationPrefix) disappeared." }
+    $current | Set-NetRoute -ValidLifetime $Lifetime -PreferredLifetime $Lifetime -ErrorAction Stop
+}
+
+function Invoke-TunCleanup([string]$Resource, [scriptblock]$Action) {
+    try {
+        & $Action
+    } catch {
+        Write-Warning "Could not clean up ${Resource}: $($_.Exception.Message)" -WarningAction Continue
+    }
 }
 
 function Wait-ForChild([Diagnostics.Process]$Child, [string]$Name, [scriptblock]$Ready) {
@@ -91,7 +107,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Run Start-TspTun.ps1 from an elevated PowerShell. Use -Check without elevation.'
 }
 
-# The job closes both children even if the launcher is killed before finally.
+# The job closes children already assigned to it even if the launcher is killed before finally.
 if (-not ('Tsp.Windows.ChildJob' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -147,7 +163,7 @@ $hostPrefix = "$serverIp/32"
 $hostRoute = $null
 $routes = @()
 $index = $null
-$dnsSet = $false
+$dnsTouched = $false
 $tunAddress = $null
 $tsp = $null
 $tun = $null
@@ -183,7 +199,8 @@ try {
     if ($uplink.InterfaceAlias -like 'TopSecret-*') { throw 'A TSP TUN route is already selected for the server.' }
     if ($uplink.DestinationPrefix -ne $hostPrefix) {
         $hostRoute = New-NetRoute -DestinationPrefix $hostPrefix -InterfaceIndex $uplink.InterfaceIndex `
-            -NextHop $uplink.NextHop -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease
+            -NextHop $uplink.NextHop -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease `
+            -ErrorAction Stop
     }
 
     $tsp = Start-Process -FilePath $tspExe -ArgumentList $tspArgs -WorkingDirectory (Split-Path -Parent $configFile) `
@@ -201,18 +218,18 @@ try {
     }
     $index = $adapter.InterfaceIndex
     Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore ActiveStore `
-        -NlMtuBytes $mtu -AutomaticMetric Disabled -InterfaceMetric 5
+        -NlMtuBytes $mtu -AutomaticMetric Disabled -InterfaceMetric 5 -ErrorAction Stop
     $tunAddress = New-NetIPAddress -InterfaceIndex $index -IPAddress $adapterIp -PrefixLength 32 `
-        -PolicyStore ActiveStore
+        -PolicyStore ActiveStore -ErrorAction Stop
     $null = Wait-ForChild $tun 'TUN IPv4 address' {
         Get-NetIPAddress -InterfaceIndex $index -IPAddress $adapterIp -AddressState Preferred -ErrorAction SilentlyContinue
     }
-    Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses $DnsServer
-    $dnsSet = $true
+    $dnsTouched = $true
+    Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses $DnsServer -ErrorAction Stop
 
     foreach ($prefix in '0.0.0.0/1', '128.0.0.0/1') {
         $routes += New-NetRoute -DestinationPrefix $prefix -InterfaceIndex $index -NextHop 0.0.0.0 `
-            -RouteMetric 1 -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease
+            -RouteMetric 1 -PolicyStore ActiveStore -ValidLifetime $lease -PreferredLifetime $lease -ErrorAction Stop
     }
     $serverRoute = Find-BestRoute $serverIp
     if ($serverRoute.InterfaceIndex -ne $uplink.InterfaceIndex -or $serverRoute.NextHop -ne $uplink.NextHop -or
@@ -232,10 +249,15 @@ try {
                 $currentRoute.NextHop -ne $uplink.NextHop) {
                 throw 'The route to the TSP server changed. Restart TUN after the network reconnects.'
             }
-            if ($hostRoute) {
-                $hostRoute | Set-NetRoute -ValidLifetime $lease -PreferredLifetime $lease
+            if ((Find-BestRoute $DnsServer).InterfaceIndex -ne $index) {
+                throw 'The route to the configured DNS server no longer uses the TUN interface.'
             }
-            $routes | Set-NetRoute -ValidLifetime $lease -PreferredLifetime $lease
+            if ($hostRoute) {
+                Update-RouteLease $hostRoute $lease
+            }
+            foreach ($route in $routes) {
+                Update-RouteLease $route $lease
+            }
             $timer.Restart()
         }
         Start-Sleep -Milliseconds 250
@@ -245,19 +267,39 @@ try {
 } finally {
     try {
         foreach ($route in $routes) {
-            $route | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+            Invoke-TunCleanup "TUN route $($route.DestinationPrefix)" {
+                $route | Remove-NetRoute -Confirm:$false -ErrorAction Stop
+            }
         }
-        if ($dnsSet) {
-            Set-DnsClientServerAddress -InterfaceIndex $index -ResetServerAddresses -ErrorAction SilentlyContinue
+        if ($dnsTouched) {
+            Invoke-TunCleanup "DNS on $adapterName" {
+                $liveAdapter = Get-NetIPInterface -InterfaceIndex $index -InterfaceAlias $adapterName `
+                    -AddressFamily IPv4 -ErrorAction SilentlyContinue
+                if ($liveAdapter) {
+                    Set-DnsClientServerAddress -InterfaceIndex $index -ResetServerAddresses -ErrorAction Stop
+                }
+            }
         }
-        if ($tunAddress) { $tunAddress | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue }
-        if ($hostRoute) { $hostRoute | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue }
+        if ($tunAddress) {
+            Invoke-TunCleanup "address $adapterIp on $adapterName" {
+                $tunAddress | Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+            }
+        }
+        if ($hostRoute) {
+            Invoke-TunCleanup "server route $hostPrefix" {
+                $hostRoute | Remove-NetRoute -Confirm:$false -ErrorAction Stop
+            }
+        }
     } finally {
         try {
-            if ($job) { $job.Dispose() }
+            if ($job) { Invoke-TunCleanup 'child process job' { $job.Dispose() } }
             foreach ($child in @($tun, $tsp)) {
-                if ($child -and -not $child.HasExited -and -not $child.WaitForExit(1000)) {
-                    Stop-Process -InputObject $child -ErrorAction SilentlyContinue
+                if ($child) {
+                    Invoke-TunCleanup "child process $($child.Id)" {
+                        if (-not $child.HasExited -and -not $child.WaitForExit(1000)) {
+                            Stop-Process -InputObject $child -ErrorAction Stop
+                        }
+                    }
                 }
             }
         } finally {

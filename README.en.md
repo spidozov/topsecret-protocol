@@ -39,7 +39,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-For Visual Studio, run `.\build\Release\tsp.exe --help`. CTest contains `cli`, `stage1`, and `stage3`. Check CTest output for your run. Historical results and outstanding checks are in the [roadmap](MASTER_PLAN.md).
+For Visual Studio, run `.\build\Release\tsp.exe --help`. CTest contains `cli`, `stage1`, and `stage3`, plus `windows_tun` when Windows PowerShell is available. Historical results and outstanding checks are in the [roadmap](MASTER_PLAN.md).
 
 ## First local run
 
@@ -74,6 +74,10 @@ TUN requires a numeric non-loopback IPv4 server address in `remote_ip`; the `127
 ### Why TUN does not require a second protocol
 
 TUN handles the local input side for applications that do not support SOCKS5. Wintun and tun2socks provide that path on Windows. The server needs no extra TUN component. Switching to VLESS changes the transport between peers; it does not create a network adapter or manage Windows routes by itself.
+
+### What happens if the connection breaks?
+
+The launcher monitors both child processes and regularly checks the routes to the TS server and configured DNS server. If a child exits, a route changes, or a temporary route disappears, the launcher ends the session. It attempts to clean up each resource independently and reports cleanup failures. The `windows_tun` test checks this logic using mocked system commands. It does not change network settings or replace a run on a real adapter.
 
 ## Further reading
 
