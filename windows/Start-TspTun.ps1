@@ -107,17 +107,21 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Run Start-TspTun.ps1 from an elevated PowerShell. Use -Check without elevation.'
 }
 
-# The job closes children already assigned to it even if the launcher is killed before finally.
+# Children enter the kill-on-close job atomically, even if the launcher is killed before finally.
 if (-not ('Tsp.Windows.ChildJob' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Tsp.Windows {
     public sealed class ChildJob : IDisposable {
+        private const int ProcThreadAttributeJobList = 0x0002000D;
+        private const uint ExtendedStartupInfoPresent = 0x00080000;
+
         [StructLayout(LayoutKind.Sequential)]
         private struct JobLimits {
             public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
@@ -134,8 +138,39 @@ namespace Tsp.Windows {
         private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetInformationJobObject(SafeFileHandle job, int info, ref JobLimits limits, uint length);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StartupInfo {
+            public uint cb;
+            public IntPtr reserved, desktop, title;
+            public uint x, y, xSize, ySize, xChars, yChars, fill, flags;
+            public ushort show, reservedSize;
+            public IntPtr reservedBytes, stdin, stdout, stderr;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StartupInfoEx {
+            public StartupInfo startup;
+            public IntPtr attributes;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessInfo {
+            public IntPtr process, thread;
+            public uint processId, threadId;
+        }
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+        private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref IntPtr size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute,
+            IntPtr value, IntPtr size, IntPtr previous, IntPtr returnedSize);
+        [DllImport("kernel32.dll")]
+        private static extern void DeleteProcThreadAttributeList(IntPtr list);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes,
+            IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory,
+            ref StartupInfoEx startup, out ProcessInfo process);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
         private readonly SafeFileHandle job;
 
@@ -149,8 +184,50 @@ namespace Tsp.Windows {
             }
         }
 
-        public void Add(Process child) {
-            if (!AssignProcessToJobObject(job, child.Handle)) throw new Win32Exception();
+        // JOB_LIST assigns the job as part of process creation (Windows 10+).
+        // Never fall back to starting an uncontained process.
+        public Process Start(string executable, string arguments, string directory) {
+            if (String.IsNullOrEmpty(executable) || executable.IndexOf('"') >= 0 || executable.IndexOf('\0') >= 0 ||
+                arguments == null || arguments.IndexOf('\0') >= 0 || String.IsNullOrEmpty(directory) || directory.IndexOf('\0') >= 0)
+                throw new ArgumentException("Invalid process path or arguments.");
+            bool held = false, initialized = false;
+            IntPtr list = IntPtr.Zero, value = IntPtr.Zero;
+            ProcessInfo pi = new ProcessInfo();
+            try {
+                job.DangerousAddRef(ref held);
+                IntPtr size = IntPtr.Zero;
+                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+                if (size == IntPtr.Zero) throw new Win32Exception();
+                list = Marshal.AllocHGlobal(size);
+                if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) throw new Win32Exception();
+                initialized = true;
+                value = Marshal.AllocHGlobal(IntPtr.Size);
+                Marshal.WriteIntPtr(value, job.DangerousGetHandle());
+                if (!UpdateProcThreadAttribute(list, 0, new IntPtr(ProcThreadAttributeJobList), value, new IntPtr(IntPtr.Size),
+                    IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                StartupInfoEx si = new StartupInfoEx();
+                si.startup.cb = (uint)Marshal.SizeOf(typeof(StartupInfoEx));
+                si.attributes = list;
+                StringBuilder command = new StringBuilder("\"" + executable + "\" " + arguments);
+                if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false, ExtendedStartupInfoPresent,
+                    IntPtr.Zero, directory, ref si, out pi)) throw new Win32Exception();
+                try {
+                    Process child = Process.GetProcessById((int)pi.processId);
+                    // Open the managed handle while the native process handle is still held.
+                    IntPtr handle = child.Handle;
+                    return child;
+                } catch {
+                    TerminateProcess(pi.process, 1);
+                    throw;
+                }
+            } finally {
+                if (pi.thread != IntPtr.Zero) CloseHandle(pi.thread);
+                if (pi.process != IntPtr.Zero) CloseHandle(pi.process);
+                if (initialized) DeleteProcThreadAttributeList(list);
+                if (value != IntPtr.Zero) Marshal.FreeHGlobal(value);
+                if (list != IntPtr.Zero) Marshal.FreeHGlobal(list);
+                if (held) job.DangerousRelease();
+            }
         }
 
         public void Dispose() { job.Dispose(); }
@@ -203,16 +280,13 @@ try {
             -ErrorAction Stop
     }
 
-    $tsp = Start-Process -FilePath $tspExe -ArgumentList $tspArgs -WorkingDirectory (Split-Path -Parent $configFile) `
-        -NoNewWindow -PassThru
-    $job.Add($tsp)
+    $tsp = $job.Start($tspExe, $tspArgs, (Split-Path -Parent $configFile))
     $null = Wait-ForChild $tsp 'TSP SOCKS5 listener' {
         Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $socksPort -State Listen `
             -OwningProcess $tsp.Id -ErrorAction SilentlyContinue
     }
 
-    $tun = Start-Process -FilePath $tunExe -ArgumentList $tunArgs -WorkingDirectory $tunDirectory -NoNewWindow -PassThru
-    $job.Add($tun)
+    $tun = $job.Start($tunExe, $tunArgs, $tunDirectory)
     $adapter = Wait-ForChild $tun 'Wintun interface' {
         Get-NetIPInterface -InterfaceAlias $adapterName -AddressFamily IPv4 -ErrorAction SilentlyContinue
     }

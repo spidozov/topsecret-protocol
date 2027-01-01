@@ -100,5 +100,6 @@ ctest --test-dir build -C Release --output-on-failure
 | [`stage1`](../tests/test_stage1.cpp) | Multiple clients, SOCKS5, large datagrams, loss and reordering, access rules | Routes on a real TUN adapter |
 | [`stage3`](../tests/test_stage3.cpp) | Individual transport components | Network changes on a client machine |
 | [`windows_tun`](../tests/test_windows_tun.ps1) | Startup failure, route loss, cleanup and child exit with mocked system commands | Real Wintun, system DNS, QUIC and elevated operation |
+| [`windows_child_job`](../tests/test_windows_child_job.ps1) | Termination of a real local child when the Job Object closes and rejection of a missing executable | Route and DNS cleanup after forced launcher termination with a live adapter |
 
 Windows TUN needs a separate elevated run. The [roadmap](../MASTER_PLAN.md) lists the TCP, DNS, QUIC, network change and route cleanup checks.

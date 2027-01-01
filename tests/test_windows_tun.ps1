@@ -30,7 +30,11 @@ function New-FakeLock {
 }
 function New-FakeJob {
     $o = [pscustomobject]@{}
-    $o | Add-Member ScriptMethod Add { param($child) $script:s.added++ }
+    $o | Add-Member ScriptMethod Start {
+        param($file, $arguments, $directory)
+        $script:s.added++
+        Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $directory -NoNewWindow -PassThru
+    }
     $o | Add-Member ScriptMethod Dispose { $script:s.jobDisposed = $true }
     $o
 }
@@ -117,11 +121,16 @@ function Set-NetRoute {
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$NoNewWindow, [switch]$PassThru)
     $script:s.arguments += $ArgumentList
+    if (($script:s.scenario -eq 'startFirstFailure' -and $script:s.children.Count -eq 0) -or
+        ($script:s.scenario -eq 'startSecondFailure' -and $script:s.children.Count -eq 1)) {
+        throw 'injected child creation failure'
+    }
     $o = [pscustomobject]@{ Id = (100 + $script:s.children.Count); HasExited = $false; ExitCode = 23; ProcessName = 'fake' }
     $o | Add-Member ScriptMethod WaitForExit { param($ms) $false }
     $script:s.children += $o
     $o
 }
+
 function Stop-Process { param($InputObject) $InputObject.HasExited = $true; $script:s.stopped++ }
 function Start-Sleep {
     param($Milliseconds)
@@ -162,5 +171,21 @@ foreach ($scenario in 'exit', 'failure', 'loss', 'routeLoss', 'dnsLoss', 'cleanu
         Assert-That ($script:s.renewed -eq 3) 'route leases renewed before child exit'
         Assert-That ((($script:s.renewedPrefixes | Sort-Object) -join ',') -eq (($script:s.created | Sort-Object) -join ',')) 'only owned routes renewed'
     }
+    Write-Output "PASS $scenario"
+}
+
+foreach ($scenario in 'startFirstFailure', 'startSecondFailure') {
+    $script:s = @{ scenario = $scenario; created = @(); removed = @(); arguments = @(); children = @();
+        released = $false; lockDisposed = $false; jobDisposed = $false; added = 0; stopped = 0;
+        dnsSet = 0; dnsReset = 0; dnsLookups = 0; dnsGuardChecked = 0; addressRemoved = 0; renewed = 0;
+        renewedPrefixes = @(); mtu = 0; removeAttempts = @() }
+    $message = ''
+    try { & $launch -Config 'config.json' -TspPath 'tsp.exe' -TunPath 'tun2socks.exe' }
+    catch { $message = $_.Exception.Message }
+    Assert-That ($message -match 'injected child creation failure') "creation error propagated: $message"
+    Assert-That ($script:s.jobDisposed -and $script:s.released -and $script:s.lockDisposed) 'creation failure releases job and lock'
+    Assert-That ($script:s.created.Count -eq $script:s.removeAttempts.Count) 'creation failure rolls back owned routes'
+    $expectedChildren = if ($scenario -eq 'startFirstFailure') { 0 } else { 1 }
+    Assert-That ($script:s.children.Count -eq $expectedChildren -and $script:s.stopped -eq $expectedChildren) 'previous child cleaned up'
     Write-Output "PASS $scenario"
 }

@@ -204,7 +204,12 @@ if(WIN32)
             COMMAND "${TSP_WINDOWS_POWERSHELL}" -NoProfile -NonInteractive -File
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_tun.ps1"
         )
-        set_tests_properties(windows_tun PROPERTIES TIMEOUT 60)
+        add_test(
+            NAME windows_child_job
+            COMMAND "${TSP_WINDOWS_POWERSHELL}" -NoProfile -NonInteractive -File
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_child_job.ps1"
+        )
+        set_tests_properties(windows_tun windows_child_job PROPERTIES TIMEOUT 60)
     endif()
 endif()
 
