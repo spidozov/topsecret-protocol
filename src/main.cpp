@@ -78,12 +78,17 @@ Options:
     std::unique_ptr<ClientEngine> client;
     std::unique_ptr<ServerEngine> server;
 
-    if (config.mode == "client") {
-        client = std::make_unique<ClientEngine>(io_context, config);
-        client->start();
-    } else {
-        server = std::make_unique<ServerEngine>(io_context, config);
-        server->start();
+    try {
+        if (config.mode == "client") {
+            client = std::make_unique<ClientEngine>(io_context, config);
+            client->start();
+        } else {
+            server = std::make_unique<ServerEngine>(io_context, config);
+            server->start();
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "tsp: startup failed: " << error.what() << '\n';
+        return 1;
     }
 
     std::vector<std::thread> threads;

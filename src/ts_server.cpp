@@ -785,7 +785,13 @@ ServerEngine::ServerEngine(boost::asio::io_context& io_context, const TSPConfig&
       config_(config),
       registry_(std::make_shared<SessionRegistry>()) {
 
-    mux_ = std::make_shared<ReliableMux>(io_context_, config_.listen_port, config_.key, MuxRole::SERVER);
+    boost::system::error_code bind_error;
+    const auto bind_address = boost::asio::ip::make_address_v4(config_.listen_ip, bind_error);
+    if (bind_error) {
+        throw std::invalid_argument("Invalid IPv4 server listen address: " + config_.listen_ip);
+    }
+    mux_ = std::make_shared<ReliableMux>(io_context_, config_.listen_port, config_.key,
+                                         MuxRole::SERVER, bind_address);
     if (!config_.short_id.empty() || !config_.reality_dest.empty()) {
         mux_->set_reality_config(config_.short_id, config_.reality_dest);
     }

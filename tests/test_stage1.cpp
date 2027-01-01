@@ -1418,6 +1418,43 @@ void run_test4_socks5_router_and_ssrf() {
             sock.close(ec);
         }
 
+        // A finished local TCP client must not poison later TCP or UDP data paths.
+        // Keep both tunnel engines alive and use fresh SOCKS control connections.
+        {
+            const size_t accepts_before_reconnects = echo_server.accepted_count();
+            tcp::socket first_sock(runner.io);
+            uint8_t first_status = 0xFF;
+            const bool first_ok = socks5_connect_ipv4(socks_port, "127.0.0.1", echo_port,
+                                                      first_sock, first_status);
+            CHECK_MSG(first_ok && first_status == 0x00, "First TCP client failed to connect");
+            const auto first_payload = make_pattern_bytes(257, 6101);
+            boost::system::error_code ec;
+            boost::asio::write(first_sock, boost::asio::buffer(first_payload), ec);
+            CHECK_MSG(!ec, "First TCP client write failed");
+            std::vector<uint8_t> first_echo(first_payload.size());
+            boost::asio::read(first_sock, boost::asio::buffer(first_echo), ec);
+            CHECK_MSG(!ec && first_echo == first_payload, "First TCP client echo mismatch");
+            first_sock.close(ec);
+
+            tcp::socket second_sock(runner.io);
+            uint8_t second_status = 0xFF;
+            const bool second_ok = socks5_connect_ipv4(socks_port, "127.0.0.1", echo_port,
+                                                       second_sock, second_status);
+            CHECK_MSG(second_ok && second_status == 0x00, "Second TCP client failed after first closed");
+            const auto second_payload = make_pattern_bytes(513, 6102);
+            boost::asio::write(second_sock, boost::asio::buffer(second_payload), ec);
+            CHECK_MSG(!ec, "Second TCP client write failed");
+            std::vector<uint8_t> second_echo(second_payload.size());
+            boost::asio::read(second_sock, boost::asio::buffer(second_echo), ec);
+            CHECK_MSG(!ec && second_echo == second_payload, "Second TCP client echo mismatch");
+            second_sock.close(ec);
+
+            CHECK_MSG(wait_until([&] {
+                          return echo_server.accepted_count() >= accepts_before_reconnects + 2;
+                      }, 2500),
+                      "Echo server did not accept both successive TCP clients");
+        }
+
         check_socks5_udp_datagrams(runner.io, socks_port);
 
         // Negative CMD_CONNECT_OK check: connecting to a closed port must NOT return SOCKS5 0x00

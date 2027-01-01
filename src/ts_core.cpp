@@ -1066,12 +1066,13 @@ ReliableMux::PeerSession::~PeerSession() {
 
 // --- ReliableMux Implementation ---
 
-ReliableMux::ReliableMux(boost::asio::io_context& io_context, uint16_t port, const std::string& key, MuxRole role)
+ReliableMux::ReliableMux(boost::asio::io_context& io_context, uint16_t port, const std::string& key,
+                         MuxRole role, boost::asio::ip::address_v4 bind_address)
     : stun_timer_(io_context),
       pacer_timer_(io_context),
       bandwidth_timer_(io_context),
       io_context_(io_context),
-      socket_(io_context, boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v4(), port)),
+      socket_(io_context, boost::asio::ip::udp::endpoint(bind_address, port)),
       reality_relay_socket_(io_context),
       crypto_(key),
       key_(key),

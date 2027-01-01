@@ -45,3 +45,13 @@ foreach(name IN ITEMS truncated nested trailing array)
 endforeach()
 check_cli(2 "Invalid mode.*client.*server" --listen=127.0.0.1:0 -c mode.json)
 check_cli(2 "type.json.*threads" --listen=127.0.0.1:0 -c type.json)
+
+function(check_invalid_server_bind)
+    file(WRITE "${TEST_DIR}/server-bind.json" "{\"mode\":\"server\",\"listen_ip\":\"not-an-ip\",\"listen_port\":0}")
+    execute_process(COMMAND "${TSP}" --config server-bind.json WORKING_DIRECTORY "${TEST_DIR}"
+        TIMEOUT 5 RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_VARIABLE output)
+    if(NOT result STREQUAL "1" OR NOT error MATCHES "startup failed: Invalid IPv4 server listen address")
+        message(SEND_ERROR "Invalid server bind: expected startup exit 1, got ${result}\n${output}${error}")
+    endif()
+endfunction()
+check_invalid_server_bind()

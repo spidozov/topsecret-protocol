@@ -147,7 +147,9 @@ class ReliableMux : public std::enable_shared_from_this<ReliableMux> {
 public:
     using FrameReceivedCallback = std::function<void(uint32_t stream_id, uint8_t command, std::vector<uint8_t> payload, const boost::asio::ip::udp::endpoint& sender)>;
 
-    ReliableMux(boost::asio::io_context& io_context, uint16_t port, const std::string& key, MuxRole role = MuxRole::AUTO);
+    ReliableMux(boost::asio::io_context& io_context, uint16_t port, const std::string& key,
+                MuxRole role = MuxRole::AUTO,
+                boost::asio::ip::address_v4 bind_address = boost::asio::ip::address_v4::any());
     ~ReliableMux();
 
     void start();
