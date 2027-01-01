@@ -1,6 +1,6 @@
-# ClosedAI: follow one packet
+# TopSecret Protocol (TS) architecture
 
-[Русский](architecture.md) · [Home](../README.en.md)
+[Русский](architecture.md) | **English** · [Architecture in the README](../README.en.md#architecture)
 
 ## From application to destination
 
@@ -20,26 +20,42 @@ flowchart LR
 
 Code map: [client](../src/ts_client.cpp), [server](../src/ts_server.cpp), [transport](../src/ts_core.cpp), [routing](../src/smart_router.cpp), [configuration](../src/config.cpp).
 
-## What the client counts
+## How a TS session starts
 
-The original TS concept described a session in terms of a WebRTC video call, taking Discord, Yandex Telemost and SberJazz as reference points. The idea was to scale the number of participants in proportion to the traffic rate and represent interruptions as media noise. Neither the proportional rule nor behavior equivalent to a real WebRTC call has been established. The sections below describe what the current implementation actually does. Those names do not identify external dependencies of TS.
+`ReliableMux` runs over UDP on both peers. The usual client startup path is `IDLE` → `STUN_HANDSHAKE` → `DTLS_HANDSHAKE` → `CONNECTED`. The TS peers first exchange STUN messages, then complete a DTLS handshake through OpenSSL. Frames queued before the handshake are sent after the transition to `CONNECTED`. In an established session, protected TS frames travel directly in UDP datagrams with RTP-like headers, not as application records inside DTLS. The payload is proxied application data or TS control frames, not voice or video.
 
-One client can carry several requests at once. One person can run several clients, and one modeled media session can contain several sources. These are different counts.
+One transport session can carry several logical streams. The server keeps transport state by peer UDP address and port (`PeerSession`) and request state by that endpoint and `stream_id` (`ServerSession`). A stream ID alone does not identify a client's request on the server. A change of address or port is not the same as opening another stream in the existing session; seamless migration of established connections has not been verified.
 
-| Question | Source | What to look for |
-|---|---|---|
-| How many clients does the server handle? | [`ts_server.cpp`](../src/ts_server.cpp) and `PeerSession` in [`ts_core.hpp`](../src/ts_core.hpp) | Per-peer state and counters |
-| Where does `Active SSRC participants` come from? | [`ClientEngine::start_stats_timer`](../src/ts_client.cpp) | The client periodically reads the current value from `ReliableMux` |
-| Why does it change? | [`ReliableMux::start_bandwidth_timer`](../src/ts_core.cpp) | The value depends on traffic volume over an interval, not on the number of users or the advertised speed of a connection |
+### What each frame does
 
-Profile names refer to the transport model. TS needs no Discord account, Telemost invitation or SberJazz meeting. It is a separate protocol, not a WebRTC client that can call someone on those services.
+| Frame | What happens |
+|---|---|
+| `CMD_CONNECT` / `CMD_CONNECT_OK` | The client supplies the destination address and port. The server confirms that it opened the outgoing TCP connection. Only then does the client report SOCKS5 `CONNECT` success to the application. A transport ACK of the request frame does not confirm that the destination connected. |
+| `CMD_DATA` | TCP bytes travel in chunks in both directions. The receiver buffers frames beyond a gap and delivers consecutive frames once the missing one arrives. |
+| `CMD_UDP_DATA` / `CMD_UDP_FRAGMENT` | The application keeps the TCP control socket of its SOCKS5 UDP association open. No TCP connection to the destination is created. The server creates stream state on the first datagram; a large message is delivered as one datagram after its pieces are reassembled. |
+| `CMD_ACK` | A cumulative acknowledgement and a selective ACK bitmap mark received frames. Unacknowledged frames remain buffered; retransmission may follow a timeout or a gap indicated by SACK. This is reliability between the TS peers, not a guarantee of UDP delivery to the destination application. |
+| `CMD_CLOSE` | Closes one logical stream. Other streams can keep using the same transport session. |
+| `CMD_KEEPALIVE` | A control frame consumed inside `ReliableMux`, without application delivery. |
+
+In the source: [`MuxState`, `PeerSession`, `TSFrame`](../src/ts_core.hpp), [`do_dtls_handshake`, `send_frame_reliably`, `process_decrypted_packet`, `assemble_udp_frame`](../src/ts_core.cpp), [`initiate_ts_connection`](../src/ts_client.cpp) and the [`ServerEngine` dispatcher](../src/ts_server.cpp).
+
+## Profiles, SSRC and idle packets
+
+`discord`, `yandex_telemost` and `salute_jazz` (SberJazz) are **implemented profile IDs**, not just examples from the design notes. The packet wrapper gets presentation settings from [`ObfuscationProfileManager`](../src/ts_core.cpp), including the RTP payload type and clock rate. A profile does not change the `TSFrame` commands or make TS join a conference. These profiles do not implement the services' media codecs and TS packets do not become playable audio or video.
+
+The original media model called for scaling sources with traffic volume and representing background activity and pauses. **The code implements both mechanisms more specifically:**
+
+* **Sources:** roughly once a second, `start_bandwidth_timer()` sums the transport's receive and transmit byte deltas. `active_participants_` starts at one, adds one per full 10 Mbit/s of combined traffic and is capped at 25. For example, 9 Mbit/s gives one and 25 Mbit/s gives three. This counts transport bytes, not just application data. `pick_ssrc()` uses the value to restrict selection from its local ID pool. `ClientEngine::start_stats_timer()` reports `Active SSRC participants` roughly every five seconds. This is not a count of users, peers or even distinct SSRCs guaranteed to have appeared in the interval.
+* **Background activity and pauses:** `on_pacer_tick()` drains queued packets for an established session. If there is nothing to send at that tick and the session is idle, `send_cng_packet()` generates a `CMD_KEEPALIVE` frame. The code calls it CNG: synthetic control traffic during idle, not decoded audio noise, deliberate packet loss or a simulated disconnect. Actual packet loss is handled separately by acknowledgements and retransmission.
+
+[`stage1`](../tests/test_stage1.cpp) checks STUN, DTLS and protected RTP-like datagrams between two TS implementations, as well as delivery under loss and reordering. [`stage3`](../tests/test_stage3.cpp) separately checks for CNG packets during idle. Neither test connects to Discord, Telemost or SberJazz, or establishes interoperability with their clients.
 
 ## Configuration and state
 
 | JSON field | Meaning |
 |---|---|
 | `mode` | `client` or `server` |
-| `listen_ip`, `listen_port` | Client SOCKS5 bind or server UDP bind; check the server bind before starting |
+| `listen_ip`, `listen_port` | Address and port of the client TCP SOCKS5 listener or the server IPv4 UDP socket |
 | `remote_ip`, `remote_port` | Server address and UDP port for the client |
 | `key` | Shared key on both peers; do not commit it to a public repository |
 | `routing_mode`, `ru_ips_path` | Default `tunnel-all`, `direct` or `bypass-ru`; JSON range file path for routing rules |
@@ -68,7 +84,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 | Symptom | What to check |
 |---|---|
-| JSON error or exit code 2 | Check syntax, field types and file path; the CLI prints the reason to stderr |
+| JSON error or exit code 2 | Check arguments, field types and file path; the CLI prints the reason to stderr |
+| Exit code 1, `startup failed` | Settings were read but the process could not start. Check the bind address and whether the TCP or UDP port is free. |
 | SOCKS5 unavailable | Check the client process, `listen_ip`/`listen_port` and port availability |
 | No response via server | Compare keys, address and UDP port; check authorized access and logs on both peers |
 | Private target rejected | Check server policy and destination; do not enable access unnecessarily |

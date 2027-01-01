@@ -10,16 +10,31 @@
 </div>
 
 <a href="#first-local-run"><img src="assets/docs/closedai-en-1.png" height="54" alt="First run"></a>
-<a href="docs/architecture.en.md"><img src="assets/docs/closedai-en-2.png" height="54" alt="Packet path"></a>
+<a href="#architecture"><img src="assets/docs/closedai-en-2.png" height="54" alt="Packet path"></a>
 <a href="#tun-on-windows-x64"><img src="assets/docs/closedai-en-3.png" height="54" alt="TUN on Windows"></a>
 
-**TopSecret Protocol (TS)** carries multiple streams over UDP. **TopSecret Proxy** (`tsp`) is its C++17 implementation. An application talks to the client and the server opens a connection to the destination. Applications can use SOCKS5 directly. On Windows, TUN can feed traffic into that same SOCKS5 listener.
+**TopSecret Protocol (TS)** carries multiple streams over UDP. **TopSecret Proxy** (`tsp`) implements TS in C++17 and runs in either client or server mode.
 
-## What does a video call have to do with TS?
+## Architecture
 
-TS models a media session. The source includes profiles named after Discord, Yandex Telemost and SberJazz. These are not service integrations: the client does not join a conference or transmit video. The transport uses its own formats and behavior alongside elements of RTP and WebRTC.
+```mermaid
+flowchart TD
+    A[SOCKS5 application] --> C[Local tsp client]
+    W[Application without SOCKS5] --> T[Windows: Wintun and tun2socks]
+    T --> C
+    C -->|TS over UDP| S[tsp server]
+    S -->|TCP or UDP| D[Destination]
+```
 
-The client reports `Active SSRC participants`. This is a count of active sources in the media model, not a count of people or connected clients. The value changes in steps with the volume of traffic sent and received. See [what the client counts](docs/architecture.en.md#what-the-client-counts).
+The diagram shows the request path in `tunnel-all` mode. The client accepts TCP requests through SOCKS5 `CONNECT` and UDP datagrams through `UDP ASSOCIATE`. `ReliableMux` carries logical streams over UDP between client and server. The server connects to the destination or forwards datagrams to it; replies follow the same path back.
+
+**Windows TUN** changes only the entry point: Wintun passes IPv4 packets to tun2socks, which sends TCP and UDP through local SOCKS5. The client and server still speak TS, without VLESS. This mode does not carry IPv6 or ICMP. The [architecture guide](docs/architecture.en.md#from-application-to-destination) covers both entry points, request state and the limits of the tests.
+
+## What TS borrows from video calls
+
+In the running implementation, not just the design notes, TS peers exchange STUN messages, complete a DTLS handshake, then carry their own protected frames in UDP packets with RTP-like headers. The code includes `discord`, `yandex_telemost` and `salute_jazz` (SberJazz) profiles. These set packet presentation parameters; they do not connect to a conferencing service. TS does not encode audio or video, and interoperability with the services' clients has not been tested.
+
+`Active SSRC participants` is the size of the active portion of the source pool. It changes in steps with combined send and receive traffic, not with the number of connected people. When idle, the scheduler emits `CMD_KEEPALIVE`, called CNG in the code, without delivering it to the application. See [profiles, the SSRC counter and idle behavior](docs/architecture.en.md#profiles-ssrc-and-idle-packets).
 
 | Question | Read next |
 |---|---|
@@ -28,7 +43,7 @@ The client reports `Active SSRC participants`. This is a count of active sources
 | How do I distinguish a bad config from a network problem? | [Diagnostics](docs/architecture.en.md#verification-and-diagnostics) |
 
 > [!NOTE]
-> Alpha. For a local test, bind the server to `127.0.0.1` as shown below. Without an explicit address it listens on all IPv4 interfaces. See the [roadmap](MASTER_PLAN.md) and [security policy](SECURITY.md) for test coverage and limitations.
+> Alpha. For a local test, bind the server explicitly to `127.0.0.1` as shown below. A CLI-only server with no bind address or JSON config listens on all IPv4 interfaces. See the [roadmap](MASTER_PLAN.md) and [security policy](SECURITY.md) for test coverage and limitations.
 
 ## Build and test
 
