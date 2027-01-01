@@ -1,22 +1,23 @@
+<!-- closedai-family -->
 <div align="center">
 
-<img src="assets/docs/ts-cover.png" alt="ClosedAI · TopSecret Protocol · TS" width="820">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-white.png"><img src="assets/docs/closedai-black.png" width="34" alt="ClosedAI"></picture>
 
-# TopSecret Protocol (TS)
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-title-dark.png"><img src="assets/docs/closedai-title-light.png" width="538" alt="TopSecret Protocol (TS)"></picture>
 
 **Русский** | [English](README.en.md)
 
-<a href="#первый-локальный-запуск"><img src="assets/docs/ru-first-run.png" height="46" alt="Первый запуск"></a>
-<a href="docs/architecture.md"><img src="assets/docs/ru-transport.png" height="46" alt="Как устроен TS"></a>
-<a href="docs/architecture.md#проверка-и-диагностика"><img src="assets/docs/ru-diagnostics.png" height="46" alt="Диагностика"></a>
-
 </div>
 
-**TS** называют протоколом. **TopSecret Proxy** (`tsp`) реализует его на C++17. С одной стороны к клиенту подключается приложение, с другой сервер открывает соединение с адресатом. Между ними TS передаёт по UDP сразу несколько потоков. Приложению достаточно SOCKS5, а на Windows трафик можно подать на тот же вход через TUN.
+<a href="#первый-локальный-запуск"><img src="assets/docs/closedai-ru-1.png" height="54" alt="Первый запуск"></a>
+<a href="docs/architecture.md"><img src="assets/docs/closedai-ru-2.png" height="54" alt="Путь пакета"></a>
+<a href="#tun-на-windows-x64"><img src="assets/docs/closedai-ru-3.png" height="54" alt="TUN на Windows"></a>
+
+**TopSecret Protocol (TS)** передаёт несколько потоков по UDP. **TopSecret Proxy** (`tsp`) реализует его на C++17. С одной стороны к клиенту подключается приложение, с другой сервер открывает соединение с адресатом. Приложению достаточно SOCKS5, а на Windows трафик можно подать на тот же вход через TUN.
 
 ## При чём здесь видеозвонок
 
-В основе TS лежит идея представить обмен данными как медиасеанс. В исходниках есть профили с названиями Discord, Яндекс Телемост и SberJazz. Это не интеграции с сервисами: клиент не подключается к конференции и не передаёт изображение. За названиями стоят собственные форматы и поведение транспорта с элементами RTP и WebRTC.
+В основе TS лежит идея представить обмен данными как медиасеанс. В исходниках есть профили с названиями Discord, Яндекс Телемост и SberJazz. Это не интеграции с сервисами: клиент не подключается к конференции и не передаёт изображение. За названиями стоят собственные форматы и поведение транспорта с элементами RTP и WebRTC. [Исходный замысел и текущая реализация](docs/architecture.md#что-считает-клиент) описаны отдельно.
 
 В журнале клиента есть строка `Active SSRC participants`. Это число активных источников в модели медиасеанса, а не количество людей или клиентов на сервере. Оно меняется ступенчато в зависимости от объёма переданных и принятых данных. [Разбор счётчиков и ролей](docs/architecture.md#что-считает-клиент).
 
@@ -85,4 +86,12 @@ TUN решает задачу ввода: как забрать трафик у 
 - [Мастер-план до beta](MASTER_PLAN.md)
 - [Лицензия AGPL-3.0](LICENSE); Boost и OpenSSL имеют собственные лицензии.
 
-<div align="center"><strong>ClosedAI</strong> · <a href="https://t.me/closedai_news">Новости проекта</a></div>
+---
+
+<div align="center">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-white.png"><img src="assets/docs/closedai-black.png" width="25" alt="ClosedAI"></picture>
+
+<strong>ClosedAI</strong> · <a href="https://t.me/closedai_news">Новости проекта</a> · <a href="https://t.me/closed_aibot">ИИ-бот</a>
+
+</div>

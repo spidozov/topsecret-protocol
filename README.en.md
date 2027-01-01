@@ -1,18 +1,19 @@
+<!-- closedai-family -->
 <div align="center">
 
-<img src="assets/docs/ts-cover.png" alt="ClosedAI · TopSecret Protocol · TS" width="820">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-white.png"><img src="assets/docs/closedai-black.png" width="34" alt="ClosedAI"></picture>
 
-# TopSecret Protocol (TS)
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-title-dark.png"><img src="assets/docs/closedai-title-light.png" width="538" alt="TopSecret Protocol (TS)"></picture>
 
 [Русский](README.md) | **English**
 
-<a href="#first-local-run"><img src="assets/docs/en-first-run.png" height="46" alt="First run"></a>
-<a href="docs/architecture.en.md"><img src="assets/docs/en-transport.png" height="46" alt="Inside TS"></a>
-<a href="docs/architecture.en.md#verification-and-diagnostics"><img src="assets/docs/en-diagnostics.png" height="46" alt="Diagnostics"></a>
-
 </div>
 
-**TS** is the protocol. **TopSecret Proxy** (`tsp`) is its C++17 implementation. An application talks to the client, the server opens a connection to the destination, and TS carries multiple streams between the two over UDP. Applications can use SOCKS5 directly. On Windows, TUN can feed traffic into that same SOCKS5 listener.
+<a href="#first-local-run"><img src="assets/docs/closedai-en-1.png" height="54" alt="First run"></a>
+<a href="docs/architecture.en.md"><img src="assets/docs/closedai-en-2.png" height="54" alt="Packet path"></a>
+<a href="#tun-on-windows-x64"><img src="assets/docs/closedai-en-3.png" height="54" alt="TUN on Windows"></a>
+
+**TopSecret Protocol (TS)** carries multiple streams over UDP. **TopSecret Proxy** (`tsp`) is its C++17 implementation. An application talks to the client and the server opens a connection to the destination. Applications can use SOCKS5 directly. On Windows, TUN can feed traffic into that same SOCKS5 listener.
 
 ## What does a video call have to do with TS?
 
@@ -85,4 +86,12 @@ The launcher monitors both child processes and regularly checks the routes to th
 - [Roadmap to beta](MASTER_PLAN.md)
 - [AGPL-3.0 license](LICENSE); Boost and OpenSSL have their own licenses.
 
-<div align="center"><strong>ClosedAI</strong> · <a href="https://t.me/closedai_news">Project news</a></div>
+---
+
+<div align="center">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/docs/closedai-white.png"><img src="assets/docs/closedai-black.png" width="25" alt="ClosedAI"></picture>
+
+<strong>ClosedAI</strong> · <a href="https://t.me/closedai_news">Project news</a> · <a href="https://t.me/closed_aibot">AI bot</a>
+
+</div>

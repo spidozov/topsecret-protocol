@@ -22,6 +22,8 @@ Code map: [client](../src/ts_client.cpp), [server](../src/ts_server.cpp), [trans
 
 ## What the client counts
 
+The original TS concept described a session in terms of a WebRTC video call, taking Discord, Yandex Telemost and SberJazz as reference points. The idea was to scale the number of participants in proportion to the traffic rate and represent interruptions as media noise. Neither the proportional rule nor behavior equivalent to a real WebRTC call has been established. The sections below describe what the current implementation actually does. Those names do not identify external dependencies of TS.
+
 One client can carry several requests at once. One person can run several clients, and one modeled media session can contain several sources. These are different counts.
 
 | Question | Source | What to look for |
@@ -49,6 +51,15 @@ JSON loads before CLI overrides. Sessions, queues and acknowledgements live in t
 
 ## Verification and diagnostics
 
+### Where one request keeps its state
+
+| Stage | What remains open | What to check in a local test |
+|---|---|---|
+| TCP input | Application-to-SOCKS5 socket, destination connection and logical TS stream | Compare the response from a TCP echo service with the original bytes. A listening SOCKS5 port does not check the destination path. |
+| UDP input | TCP control socket, UDP association and individual messages | Send several datagrams through one association and compare each size and payload. For large messages, check both peers' versions. |
+| Close | The TS session can carry the next request after the first one ends | Close the first SOCKS5 socket and open another without restarting either peer. This does not simulate a network switch or process restart. |
+| TUN input | Separate local adapter, processes, DNS and temporary Windows routes | Compare adapter and route state before start, during operation and after shutdown. Use a separate test environment for traffic checks. |
+
 ```powershell
 .\build\Release\tsp.exe --help
 ctest --test-dir build -C Release --output-on-failure
@@ -71,5 +82,6 @@ ctest --test-dir build -C Release --output-on-failure
 | `cli` | Arguments, JSON parsing and errors | Remote server availability |
 | [`stage1`](../tests/test_stage1.cpp) | Multiple clients, SOCKS5, large datagrams, loss and reordering, access rules | Routes on a real TUN adapter |
 | [`stage3`](../tests/test_stage3.cpp) | Individual transport components | Network changes on a client machine |
+| [`windows_tun`](../tests/test_windows_tun.ps1) | Startup failure, route loss, cleanup and child exit with mocked system commands | Real Wintun, system DNS, QUIC and elevated operation |
 
 Windows TUN needs a separate elevated run. The [roadmap](../MASTER_PLAN.md) lists the TCP, DNS, QUIC, network change and route cleanup checks.
